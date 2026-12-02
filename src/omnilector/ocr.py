@@ -11,10 +11,12 @@ from collections.abc import Iterable, Iterator
 from dataclasses import astuple, replace
 
 import cv2
+import numpy as np
 
 from .config import OCRConfig
 from .core.layout import LayoutAnalyzer
 from .core.model_manager import ModelManager
+from .core.orientation import rotate
 from .core.pipeline import OCRPipeline
 from .engines import OCREngine, registered_engines
 from .exceptions import (
@@ -36,12 +38,19 @@ from .loaders import (
     to_source,
 )
 from .loaders.base import MAX_DEPTH
-from .result import Document, Page, TextBlock, make_page
+from .result import Document, Line, Page, TextBlock, make_page
 from .routing import EngineSpec
+from .routing.analyzer import analyze
 from .routing.languages import SCRIPT_OF, detect_start
 from .utils.geometry import reading_rows
 from .utils.logging import get_logger
 from .utils.resources import PAGE_ENGINE_MB
+
+# A zone read again is enlarged: a few handwritten figures are recognized better (in 54 delivery notes whose
+# handwritten date the reading of the page missed, the box of the date read again x3 gave 19, 3 of them wrong;
+# other ways, fewer)
+REGION_ZOOM = 3.0
+MIN_REGION_PX = 4  # a crop with a shorter side has nothing to read
 
 
 class OCR:
@@ -205,6 +214,66 @@ class OCR:
             raise doc.error
         write(src, kind, overlay, output, self.config)
         return doc
+
+    def read_region(
+        self,
+        source: object,
+        box: tuple[float, float, float, float],
+        page: Page | int = 1,
+        zoom: float = REGION_ZOOM,
+    ) -> Line | None:
+        """Reads again a zone of a page that went through the OCR: its crop, enlarged `zoom` times, is
+        recognized as a single line, without looking for lines in it first. For what the reading of the whole
+        page missed or merged with what is next to it: a few handwritten figures in a box of a form, under its
+        printed label. With the models already loaded for the pages.
+
+        `box`: x0, y0, x1, y1 relative to the page (0-1), like the lines of the Document. `page`: the Page of
+        that Document (its number, and how it was turned to read it, so the box falls in the same place) or
+        the number of the page, read as it is. None if nothing is read there.
+        """
+        number, rotation, script = (
+            (page.number, page.rotation, page.script) if isinstance(page, Page) else (page, 0.0, None)
+        )
+        image = self.page_image(source, number)
+        if rotation:
+            image, _ = rotate(image, rotation)
+        h, w = image.shape[:2]
+        x0, y0, x1, y1 = box
+        image = image[int(max(0.0, y0) * h) : int(min(1.0, y1) * h), int(max(0.0, x0) * w) : int(min(1.0, x1) * w)]
+        if min(image.shape[:2]) < MIN_REGION_PX:
+            return None
+        if zoom != 1:
+            image = cv2.resize(image, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_LANCZOS4)
+        found = self._line_reader(image, script).read_lines(image, [(0, 0, image.shape[1], image.shape[0])])[0]
+        if found is None:
+            return None
+        return Line(text=found.text, box=tuple(box), confidence=found.confidence, engines=[found.engine])
+
+    def page_image(self, source: object, page: int = 1) -> np.ndarray:
+        """The image (RGB) of a page as the OCR receives it, before turning it upright: a scanned PDF page as it
+        is read (the JPEG of a scan decoded as a file), a photo upright by its EXIF. To work on it and read it
+        again: enhanced, cropped. ValueError if that page does not exist or does not go through the OCR (native
+        text)."""
+        with load(source, replace(self.config, max_pages=page)) as raw:
+            for raw_page in raw.pages:
+                if raw_page.number != page:
+                    continue
+                if raw_page.image is None:
+                    raise ValueError(f"page {page} of {raw.source} did not go through the OCR: no image to read")
+                return raw_page.image
+        raise ValueError(f"{raw.source} has no page {page}")
+
+    def _line_reader(self, image: np.ndarray, script: str | None) -> OCREngine:
+        """The engine that recognizes single lines of that script, among the ones the router would read the image
+        with."""
+        profile = analyze(image, languages=self.config.languages)
+        if script:
+            profile = replace(profile, script=script)
+        for spec in self.pipeline.router.plan(profile).engines:
+            engine = self.manager.get(spec)
+            if type(engine).read_lines is not OCREngine.read_lines:
+                return engine
+        raise EngineNotAvailableError("no installed engine recognizes single lines (read_region)")
 
     def _read(self, source: object, overlay: dict | None = None) -> Document:
         """Like read(), but if every page fails it returns the document with doc.error (and its warnings).
@@ -386,3 +455,20 @@ def read(source: object, **options: object) -> Document:
 def read_many(sources: Iterable[object], split_archives: bool = False, **options: object) -> Iterator[Document]:
     """Shortcut: omnilector.read_many(["a.pdf", "b.jpg"], languages=["es"]) (see OCR.read_many)."""
     return _shared(options).read_many(sources, split_archives=split_archives)
+
+
+def read_region(
+    source: object,
+    box: tuple[float, float, float, float],
+    page: Page | int = 1,
+    zoom: float = REGION_ZOOM,
+    **options: object,
+) -> Line | None:
+    """Shortcut: omnilector.read_region("form.pdf", box, doc.pages[0], languages=["es"]) (see OCR.read_region),
+    with the OCR that read the page if it is the same configuration."""
+    return _shared(options).read_region(source, box, page, zoom)
+
+
+def page_image(source: object, page: int = 1, **options: object) -> np.ndarray:
+    """Shortcut: omnilector.page_image("scan.pdf", languages=["es"]) (see OCR.page_image)."""
+    return _shared(options).page_image(source, page)

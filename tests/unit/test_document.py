@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 
 import numpy as np
@@ -279,3 +280,82 @@ def test_cli_redirected_output_is_utf8(tmp_path):
     )
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
     assert done.stdout.decode("utf-8").splitlines() == ["Привет мир", "Señor Muñoz"]
+
+
+def _lines_engine(found):
+    """Fake page engine that also recognizes single lines (with `found`) and keeps each image it is given."""
+    base = make_engine("rapidocr", read_lines=lambda boxes: [found] * len(boxes))
+
+    class Lines(base):
+        crops: list = []  # noqa: RUF012 - shared on purpose: the test reads it
+
+        def read_lines(self, image, boxes):
+            type(self).crops.append((image.copy(), boxes))
+            return super().read_lines(image, boxes)
+
+    Lines.crops = []
+    return Lines
+
+
+def test_read_region_reads_a_zone_of_the_page_again(use_engines, tmp_path):
+    """The crop of the page as the OCR received it, turned as it was read and enlarged, recognized as one line
+    by the engine of the page."""
+    from PIL import Image
+
+    from omnilector import Page
+    from omnilector.result import RecognitionCandidate
+
+    engine = _lines_engine(RecognitionCandidate("17", 0.8, "rapidocr"))
+    use_engines(engine)
+    image = np.full((200, 400, 3), 255, np.uint8)
+    image[100:200, 200:400] = 0  # the bottom right quarter, black
+    data = io.BytesIO()
+    Image.fromarray(image).save(data, "PNG")
+    ocr = OCR(strategy="fast", handwritten=False)
+
+    line = ocr.read_region(data.getvalue(), (0.5, 0.5, 1.0, 1.0))
+    assert (line.text, line.box, line.confidence, line.engines) == ("17", (0.5, 0.5, 1.0, 1.0), 0.8, ["rapidocr"])
+    crop, boxes = engine.crops[-1]
+    assert crop.shape[:2] == (300, 600) and crop.mean() < 10  # enlarged x3: all of it black
+    assert boxes == [(0, 0, 600, 300)]
+    ocr.read_region(data.getvalue(), (0.5, 0.5, 1.0, 1.0), zoom=1)
+    assert engine.crops[-1][0].shape[:2] == (100, 200)
+    # read turned 90 degrees (counterclockwise): on the turned page, that quarter is at the top right
+    ocr.read_region(data.getvalue(), (0.5, 0.0, 1.0, 0.5), Page(rotation=90.0))
+    crop, _ = engine.crops[-1]
+    assert crop.shape[:2] == (600, 300) and crop.mean() < 10
+
+    path = tmp_path / "mixed.pdf"
+    make_mixed_pdf(path)
+    with pytest.raises(ValueError, match="did not go through the OCR"):  # page 1 has native text
+        ocr.read_region(path, (0.0, 0.0, 1.0, 1.0), 1)
+    assert ocr.read_region(path, (0.0, 0.0, 1.0, 1.0), 2).text == "17"
+
+
+def test_read_region_without_text(use_engines):
+    use_engines(_lines_engine(None))
+    ocr = OCR(strategy="fast", handwritten=False)
+    assert ocr.read_region(png_bytes(), (0.1, 0.1, 0.9, 0.9)) is None
+    assert ocr.read_region(png_bytes(), (0.5, 0.5, 0.501, 0.501)) is None  # too small to read
+
+
+def test_page_image_and_the_shortcuts(use_engines, tmp_path):
+    """The image of a page as the OCR receives it; the shortcuts use the OCR that read the page."""
+    from omnilector.result import RecognitionCandidate
+
+    use_engines(_lines_engine(RecognitionCandidate("17", 0.8, "rapidocr")))
+    options = {"strategy": "fast", "handwritten": False}
+    data = png_bytes(400, 200)
+    image = omnilector.page_image(data, **options)
+    assert image.shape == (200, 400, 3) and np.array_equal(image, OCR(**options).page_image(data))
+    path = tmp_path / "mixed.pdf"
+    make_mixed_pdf(path)
+    assert omnilector.page_image(path, 2, **options).ndim == 3
+    with pytest.raises(ValueError, match="did not go through the OCR"):  # page 1 has native text
+        omnilector.page_image(path, 1, **options)
+    with pytest.raises(ValueError, match="has no page 3"):
+        omnilector.page_image(path, 3, **options)
+
+    doc = omnilector.read(data, **options)
+    assert omnilector.read_region(data, (0.0, 0.0, 1.0, 1.0), doc.pages[0], **options).text == "17"
+    assert len(omnilector.ocr._SHARED) == 1  # the same OCR for the three

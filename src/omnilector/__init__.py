@@ -16,7 +16,7 @@ from .exceptions import (
     UnsupportedFormatError,
 )
 from .loaders import register_loader
-from .ocr import OCR, read, read_many
+from .ocr import OCR, page_image, read, read_many, read_region
 from .result import Document, Line, Page
 
 __all__ = [
@@ -33,8 +33,10 @@ __all__ = [
     "Page",
     "UnsupportedFormatError",
     "list_engines",
+    "page_image",
     "read",
     "read_many",
+    "read_region",
     "register_engine",
     "register_loader",
 ]

@@ -141,6 +141,18 @@ ocr.searchable_pdf("photo.jpg", "photo.pdf")            # or an image, or a mult
 
 The same document, looking the same (no image is touched; a JPEG goes as it is, without compressing it again), with the recognized text invisible on top of each line: in any viewer it can be searched, selected and copied, as with ocrmypdf. From a PDF, only what went through the OCR gets new text (scanned pages and the images of hybrid pages; native text was already searchable). Each line goes in its place even if the page was skewed, sideways or had `/Rotate`. In any script: the text goes character by character, without shaping, so it is extracted exactly (shaping lost letters in Devanagari); PyMuPDF fonts (Helvetica, Droid Sans Fallback and Noto). Arabic is copied with the presentation forms of each letter; NFKC normalization, the one search engines apply, turns them back into the normal ones.
 
+## Reading a zone again
+
+```python
+doc = ocr.read("delivery_note.pdf")
+line = ocr.read_region("delivery_note.pdf", (0.62, 0.10, 0.80, 0.16), doc.pages[0])  # x0, y0, x1, y1 (0-1)
+image = ocr.page_image("delivery_note.pdf")    # page 1 as the OCR receives it (RGB array)
+omnilector.read_region(path, box, page, languages=["es"])  # shortcuts, like omnilector.read
+```
+
+- `read_region`: the crop of that zone, enlarged 3 times (`zoom`), recognized as a single line with the models already loaded, without looking for lines in it first. For what the reading of the whole page missed or merged with what is next to it: a few handwritten figures in a box of a form, under its printed label (in 54 delivery notes whose handwritten date the page reading missed, the date box read again gave 19, 3 of them wrong). With the `Page` of the Document the box falls where it was read, also if the page was turned to read it; `None` if nothing is read there.
+- `page_image`: the image of a page as the OCR receives it, before turning it upright, to process it and read it again (`ocr.read(enhanced)`). A page with native text does not go through the OCR: `ValueError`.
+
 ## Formats
 
 | Input | How it is read |
