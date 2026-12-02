@@ -40,4 +40,4 @@ __all__ = [
     "register_engine",
     "register_loader",
 ]
-__version__ = "1.0.0"
+__version__ = "1.1.0"
