@@ -5,14 +5,15 @@ from __future__ import annotations
 
 import dataclasses
 
-from omnilector import OCR, Line, OCRConfig
+from omnilector import OCR, Line, OCRConfig, Page
 from omnilector.core.fusion import fuse_blocks
+from omnilector.core.layout import Zone
 from omnilector.result import make_page
 from omnilector.utils.geometry import group_rows, reading_rows
 
 from .conftest import make_engine, reader, tb, white
 
-LINE_FIELDS = {"text", "box", "confidence", "engines", "alternatives", "handwritten", "row", "block"}
+LINE_FIELDS = {"text", "box", "confidence", "engines", "alternatives", "handwritten", "row", "block", "paper"}
 
 
 def test_same_output_whatever_engine_and_how_it_splits_lines(use_engines):
@@ -181,7 +182,10 @@ SLIP = ["Redsys", "Ejemplar para el Cliente", "APARCAMIENTO ABENARABI", "COMERCI
 def test_papers_side_by_side_are_read_one_after_another():
     """The ticket and the slip of the card scanned together: each paper whole, left to right, and the number of
     the invoice under its label (row by row it was "NUMERO FACTURA APARCAMIENTO ABENARABI")."""
-    assert make_page(reading_rows(_side_by_side(TICKET, SLIP)), (900, 500)).text.splitlines() == TICKET + SLIP
+    page = make_page(reading_rows(_side_by_side(TICKET, SLIP)), (900, 500))
+    assert page.text.splitlines() == TICKET + SLIP
+    assert [line.paper for line in page.lines] == [0] * len(TICKET) + [1] * len(SLIP)
+    assert [Page(lines=paper).text.splitlines() for paper in page.papers] == [TICKET, SLIP]
 
 
 def test_amounts_and_a_logo_beside_are_not_a_paper():
@@ -189,7 +193,46 @@ def test_amounts_and_a_logo_beside_are_not_a_paper():
     beside the paper."""
     labels = ["GASOLEO A ESTANDAR", "PRECIO POR LITRO", "BASE IMPONIBLE", "IVA 21 POR CIENTO", "TOTAL A PAGAR"]
     amounts = ["56,33", "1,478", "68,82", "14,45", "83,27"]
-    lines = make_page(reading_rows(_side_by_side(labels, amounts)), (900, 400)).text.splitlines()
-    assert lines == [f"{a} {b}" for a, b in zip(labels, amounts, strict=True)]
-    lines = make_page(reading_rows(_side_by_side(TICKET, ["((", "Redsys"])), (900, 500)).text.splitlines()
-    assert lines[:2] == ["aparcamurcia ((", "CIF. A-30039549 Redsys"]
+    page = make_page(reading_rows(_side_by_side(labels, amounts)), (900, 400))
+    assert page.text.splitlines() == [f"{a} {b}" for a, b in zip(labels, amounts, strict=True)]
+    assert len(page.papers) == 1 and {line.paper for line in page.lines} == {0}
+    page = make_page(reading_rows(_side_by_side(TICKET, ["((", "Redsys"])), (900, 500))
+    assert page.text.splitlines()[:2] == ["aparcamurcia ((", "CIF. A-30039549 Redsys"]
+    assert len(page.papers) == 1
+    assert make_page([], (900, 500)).papers == []
+
+
+def test_each_line_knows_its_paper_whatever_the_order():
+    """With layout analysis the zones give the order, not the papers: each line still knows its paper. Rotated
+    text (a stamp across the slip) goes with the paper it is on."""
+    blocks = _side_by_side(TICKET, SLIP)
+    ticket, slip = [b for b in blocks if b.text in TICKET], [b for b in blocks if b.text in SLIP]
+    stamp = tb("PAGADO CON TARJETA", (590, 120, 615, 330), 0.9)  # vertical, on the slip
+    zones = [
+        Zone("text", (520, 100, 700, 330), [*group_rows(slip), [stamp]]),
+        Zone("text", (200, 100, 380, 390), group_rows(ticket)),
+    ]
+    page = make_page([], (900, 500), zones=zones)
+    assert [line.text for line in page.lines] == [*SLIP, stamp.text, *TICKET]  # the order of the zones
+    assert [Page(lines=paper).text.splitlines() for paper in page.papers] == [TICKET, [*SLIP, stamp.text]]
+
+
+def test_papers_right_to_left():
+    """In Arabic the paper on the right is read first, and it is paper 0."""
+    right = [
+        "إيصال البطاقة البنكية",
+        "نسخة خاصة بالعميل",
+        "المبلغ المدفوع ٤٨٫٢٢",
+        "تمت الموافقة عليه",
+        "رقم المحطة ٧١٧٠",
+    ]
+    left = [
+        "فاتورة مبسطة رقم ١٢٣",
+        "التاريخ ٠٥/١٠/٢٠٢٦",
+        "المجموع الكلي ٤٨٫٢٢",
+        "شكرا لزيارتكم لنا",
+        "الرقم الضريبي ٣٠٠",
+    ]
+    page = make_page(reading_rows(_side_by_side(left, right)), (900, 400))
+    assert [Page(lines=paper).text.splitlines() for paper in page.papers] == [right, left]
+    assert page.text.splitlines() == right + left

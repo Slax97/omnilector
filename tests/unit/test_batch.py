@@ -253,6 +253,7 @@ def test_json_has_every_field_and_reads_back():
             "handwritten": False,
             "row": 0,
             "block": 0,
+            "paper": 0,
         }
     ]
     assert p["blocks"] == [{"kind": "title", "box": [0.1, 0.1, 0.5, 0.2], "lines": [0]}]

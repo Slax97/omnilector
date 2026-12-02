@@ -158,6 +158,25 @@ def _papers(blocks: list, height: float) -> list[list]:
     return papers[::-1] if len(papers) > 1 and right_to_left(_text(blocks)) else papers
 
 
+def paper_of(blocks: list) -> dict[int, int]:
+    """The paper (0, 1...) of each block, by id(block), in reading order: the papers scanned side by side
+    that reading_rows reads one after another. Rotated text goes with the paper above or below it, or the
+    nearest one. Empty if there is a single paper."""
+    blocks = [b for b in blocks if b.text.strip()]
+    flat = [b for b in blocks if not slanted(b)]
+    heights = [b.box[3] - b.box[1] for b in flat if b.box[3] > b.box[1]]
+    papers = _papers(flat, median(heights)) if heights else []
+    if len(papers) < 2:
+        return {}
+    found = {id(b): i for i, paper in enumerate(papers) for b in paper}
+    spans = [(min(b.box[0] for b in paper), max(b.box[2] for b in paper)) for paper in papers]
+    for b in blocks:
+        if id(b) not in found:
+            x = (b.box[0] + b.box[2]) / 2
+            found[id(b)] = min(range(len(spans)), key=lambda i: max(spans[i][0] - x, x - spans[i][1], 0))
+    return found
+
+
 def reading_order(blocks: list) -> list:
     """Blocks in reading order (the rows of reading_rows, one after another)."""
     return [b for row in reading_rows(blocks) for b in row]

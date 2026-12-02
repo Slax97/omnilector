@@ -80,6 +80,7 @@ Page
   script        script the OCR read with (latin, cyrillic, arabic, korean...); None = text of the file
   text          one line per row
   lines         [Line] in reading order
+  papers        [[Line]] the lines of each paper, when several were scanned side by side
   blocks        [Block] zones in reading order: title | heading | text | list | table | caption | figure |
                 stamp | header | footer | page_number | footnote | formula (with layout analysis)
   tables        [Table] rows, cols, cells [Cell(row, col, text, box, rowspan, colspan)], grid(), to_markdown(), to_html()
@@ -92,12 +93,14 @@ Line
   handwritten   False
   row           3                           visual row: lines with the same row are at the same height
   block         2                           zone of Page.blocks it belongs to (None without layout analysis)
+  paper         0                           paper it is on, when several were scanned side by side (0, 1...)
 ```
 
 - If one engine reads "TOTAL 48,22 EUR" whole and another splits it into "TOTAL" + "48,22 EUR", `page.text` comes out the same: the pieces of a row are joined with a space (and share `row`).
 - When engines are combined (`maximum_recall`), each line says how many agree (`engines`) and what the others read (`alternatives`): nothing is lost.
 - Boxes are relative (0-1), so they do not depend on the resolution, the PDF's DPI or the engine. On a rotated page (`rotation` other than 0) they refer to the upright page, whole (not cropped). In formats without geometry (docx, xlsx, odt, html, txt, email) they are an approximate row/column grid; the rows are the file's own.
 - Reading order: on pages with OCR and layout analysis (extra `[layout]`), the order of the zones the model gives (columns, boxes, captions) and by rows inside each one. Without layout analysis, and for native text: by rows, top to bottom; column by column when the page has columns of running text; tables and tickets stay in rows; papers scanned side by side, one after another. Rotated text (the vertical CSV in the margin of a signed PDF, a watermark, a skewed stamp) goes at the end of the page, without merging with the rows. In right-to-left scripts (Arabic, Persian, Urdu, Hebrew), the pieces of a row and the columns go right to left.
+- Papers scanned side by side (a ticket and the slip of the card): each one is read whole, one after another (left to right; in a right-to-left script, right to left), so that the invoice number stays under its label, and `line.paper` says which paper each line is on, also with layout analysis. `Page(lines=paper).text` for each one of `page.papers` gives the text of each. They are told apart by a strip no line crosses, top to bottom, with at least 5 lines on each side: papers one above another are read one after another but are paper 0, and the amounts to the right of their labels or a logo beside the paper are not a paper.
 - Tables: `Page.tables` has the structure wherever the table comes from: a scan or a photo (SLANet-plus), a PDF with text (the PDF's own lines), a docx, odt, pptx, html (only data tables: not the ones used to lay out emails and websites) or a spreadsheet (xlsx, ods: each sheet is a table). `doc.to_markdown()` puts them in place.
 - `doc.to_json()` and `doc.to_dict()`: all of this as JSON (see [Several files](#several-files)).
 
@@ -124,7 +127,7 @@ omnilector.read_many(paths, languages=["es"])     # shortcut, like omnilector.re
 {"source": "invoice.pdf", "kind": "pdf", "text": "...", "error": null, "warnings": [], "metadata": {"pages": 1},
  "pages": [{"number": 1, "method": "ocr", "origin": null, "rotation": 0.0, "script": "latin", "text": "...",
    "lines": [{"text": "TOTAL 48,22 EUR", "box": [0.05, 0.62, 0.41, 0.68], "confidence": 0.97, "engines": ["rapidocr"],
-              "alternatives": ["TOTAL 48.22 EUR"], "handwritten": false, "row": 3, "block": 2}],
+              "alternatives": ["TOTAL 48.22 EUR"], "handwritten": false, "row": 3, "block": 2, "paper": 0}],
    "blocks": [{"kind": "text", "box": [...], "lines": [0]}],
    "tables": [{"box": [...], "rows": 2, "cols": 2, "block": 4, "cells": [{"row": 0, "col": 0, "text": "Item", ...}]}]}]}
 ```

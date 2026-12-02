@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from .utils.geometry import paper_of
 from .utils.text import nfc, text_key
 
 if TYPE_CHECKING:
@@ -55,6 +56,8 @@ class Line:
     handwritten: bool = False
     row: int = 0  # visual row: lines of the same row are at the same height ("TOTAL" | "48,22 EUR")
     block: int | None = None  # index in Page.blocks (layout zone); None without layout analysis
+    # papers scanned side by side (a ticket and the slip of the card): 0, 1... in reading order; else 0
+    paper: int = 0
 
 
 @dataclass
@@ -153,6 +156,15 @@ class Page:
     @property
     def engines(self) -> list[str]:
         return list(dict.fromkeys(e for line in self.lines for e in line.engines))
+
+    @property
+    def papers(self) -> list[list[Line]]:
+        """The lines of each paper, in reading order, when several were scanned side by side (a ticket and
+        the slip of the card): Page(lines=paper).text is the text of one. A single paper: all the lines."""
+        found: dict[int, list[Line]] = {}
+        for line in self.lines:
+            found.setdefault(line.paper, []).append(line)
+        return [found[paper] for paper in sorted(found)]
 
     def _markdown_rows(self) -> str:
         """Without layout analysis: one line per row; each table, in the place of its lines."""
@@ -306,7 +318,7 @@ def _rel(value: float, total: int) -> float:
     return round(min(1.0, max(0.0, value / total)), 4)
 
 
-def _line(block: TextBlock, w: int, h: int, row: int, zone: int | None = None) -> Line:
+def _line(block: TextBlock, w: int, h: int, row: int, zone: int | None = None, paper: int = 0) -> Line:
     text = nfc(block.text.strip())
     if len(block.candidates) == 1:  # a single reading (native text, one engine): nothing to compare
         engines, alternatives = [block.engine], []
@@ -328,6 +340,7 @@ def _line(block: TextBlock, w: int, h: int, row: int, zone: int | None = None) -
         handwritten=block.is_handwritten,
         row=row,
         block=zone,
+        paper=paper,
     )
 
 
@@ -351,17 +364,19 @@ def make_page(
 
     engines = engines whose reading matches the final text; alternatives = different readings.
     With `zones` (layout), the rows come from the zones, in their order, and each line knows its zone.
+    Each line also knows its paper, when several were scanned side by side (whatever the order of the zones).
     """
     w, h = max(1, size[0]), max(1, size[1])
     lines: list[Line] = []
     blocks: list[Block] = []
     groups = [(None, rows)] if zones is None else [(i, z.rows) for i, z in enumerate(zones)]
+    papers = paper_of([b for _, zone_rows in groups for row in zone_rows for b in row])
     for zone, zone_rows in groups:
         first = len(lines)
         for row in zone_rows:
             kept = [b for b in row if b.text.strip()]
             index = lines[-1].row + 1 if lines else 0
-            lines.extend(_line(b, w, h, index, zone) for b in kept)
+            lines.extend(_line(b, w, h, index, zone, papers.get(id(b), 0)) for b in kept)
         if zones is not None:
             blocks.append(Block(zones[zone].kind, _box(zones[zone].box, w, h), list(range(first, len(lines)))))
     found = [
