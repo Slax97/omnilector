@@ -111,6 +111,11 @@ class OCRConfig:
     # Pages of any kind (PDF, TIFF, sheets, slides); None = all
     max_pages: int | None = None
     pdf_dpi: int = 300
+    # A scanned page whose image has less resolution than pdf_dpi is read at the resolution of the image: the
+    # detector loses handwriting in a scan enlarged (in 18 delivery notes scanned at 200 dpi, 3 of 21 handwritten
+    # texts found at 300 dpi, 18 as scanned). A page that is one JPEG is decoded as a JPEG file, not drawn by
+    # MuPDF (see loaders.pdf._jpeg_scan). False = every page drawn at pdf_dpi
+    pdf_scan_native: bool = True
     pdf_min_chars: int = 50  # fewer useful characters on a PDF page -> it is treated as scanned
     ocr_embedded_images: bool | None = None  # OCR of images inside PDF/docx/pptx; None = strategy
     # Layout: zones in reading order and tables with cells (extra [layout]); None = strategy (all but

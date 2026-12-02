@@ -240,6 +240,86 @@ def test_pdf_rotated_page_boxes(tmp_path):
     assert all(b.box[2] <= w + 1 and b.box[3] <= h + 1 for b in ps[0].blocks)
 
 
+def scanned_pdf(path, *layers: tuple[int, int], width: float = 595, height: float = 420, rotation: int = 0):
+    """A scanned page: each layer, an image of (w, h) pixels covering the whole page (a scan in layers has
+    several)."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=width, height=height)
+    for w, h in layers:
+        page.insert_image(page.rect, stream=png_bytes(w, h, "SCAN"))
+    page.set_rotation(rotation)
+    doc.save(path)
+    doc.close()
+
+
+def test_pdf_scan_is_read_at_its_resolution(tmp_path):
+    """A scan below pdf_dpi is not enlarged (the detector loses handwriting); above it, it is reduced as
+    before; a photo on a page does not decide it."""
+
+    def size(**cfg):
+        _, ps = pages(path, **cfg)
+        assert ps[-1].image.shape[:2] == ps[-1].size[::-1]
+        return ps[-1].size
+
+    def near(found, expected):  # the page rounds to whole pixels
+        return all(abs(a - b) <= 1 for a, b in zip(found, expected, strict=True))
+
+    path = tmp_path / "scan.pdf"
+    scanned_pdf(path, (1653, 1166))  # A5 landscape at 200 dpi
+    assert near(size(), (1653, 1166))
+    assert near(size(pdf_scan_native=False), (2479, 1750))  # pdf_dpi=300, as before
+    scanned_pdf(path, (3306, 2333))  # 400 dpi: down to pdf_dpi
+    assert near(size(), (2479, 1750))
+    scanned_pdf(path, (827, 583), (1653, 1166))  # in layers: background at 100 dpi, text at 200
+    assert near(size(), (1653, 1166))
+    scanned_pdf(path, (1653, 1166), rotation=90)  # turned: the sides swap, the resolution stays
+    assert near(size(), (1166, 1653))
+    make_mixed_pdf(path)  # the scanned page has a photo on a quarter of the page: pdf_dpi
+    assert near(size(), (2481, 3508))
+
+
+def test_pdf_jpeg_scan_is_decoded_as_a_file(tmp_path):
+    """A page that is one JPEG: its pixels as PIL decodes the file (MuPDF decodes the colour slightly apart),
+    turned like the page. Turned on the page, with margins or above pdf_dpi, drawn by MuPDF as before."""
+    img = Image.new("RGB", (1653, 1166), (250, 240, 180))  # yellow paper, blue handwriting
+    draw = ImageDraw.Draw(img)
+    for i in range(20):
+        draw.text((40, 40 + 50 * i), f"Origen: Jumilla {i} Km 175", fill=(20, 40, 160))
+    data = io.BytesIO()
+    img.save(data, "JPEG", quality=75)
+    data = data.getvalue()
+    as_file = np.asarray(Image.open(io.BytesIO(data)).convert("RGB"))
+    path = tmp_path / "scan.pdf"
+
+    def read(rect=None, rotation=0, rotate=0, **cfg):
+        """(the page as the loader gives it, the page drawn by MuPDF at that same size)."""
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=420)
+        page.insert_image(rect or page.rect, stream=data, rotate=rotate)
+        page.set_rotation(rotation)
+        doc.save(path)
+        _, ps = pages(path, **cfg)
+        image = ps[-1].image
+        assert image.shape[:2] == ps[-1].size[::-1]
+        h, w = image.shape[:2]
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(w / page.rect.width, h / page.rect.height), alpha=False)
+        doc.close()
+        return image, np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3)
+
+    image, drawn = read()
+    assert np.array_equal(image, as_file) and not np.array_equal(drawn, as_file)
+    image, drawn = read(rotation=90)  # the page turned clockwise
+    assert np.array_equal(image, np.rot90(as_file, -1))
+    assert np.abs(image.astype(int) - drawn).mean() < 1  # same orientation as the drawing
+    image, drawn = read(rotate=180)  # the JPEG upside down on the page
+    assert np.array_equal(image, drawn)
+    image, _ = read(pymupdf.Rect(10, 10, 585, 410))  # margins around it: the page, with them
+    assert image.shape != as_file.shape and (image[:20] == 255).all()
+    for cfg, size in (({"pdf_dpi": 150}, (875, 1240)), ({"pdf_scan_native": False}, (1750, 2479))):
+        image, _ = read(**cfg)  # above pdf_dpi, reduced; or drawn at pdf_dpi, as before
+        assert all(abs(a - b) <= 1 for a, b in zip(image.shape[:2], size, strict=True))
+
+
 def test_pdf_garbage_text_counts_as_no_text():
     assert useful_chars([TextBlock(text="�" * 40 + "ab", box=(0, 0, 1, 1))]) == 0
     assert useful_chars([TextBlock(text="Hello world", box=(0, 0, 1, 1))]) == 10

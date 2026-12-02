@@ -2,7 +2,9 @@
 """PDF with PyMuPDF (AGPL-3.0, see the README). Decided PER PAGE:
 
 - native: it has useful text -> extracted with its boxes, without OCR.
-- ocr: scanned or with unreadable text (broken fonts) -> rasterized and sent to the OCR.
+- ocr: scanned or with unreadable text (broken fonts) -> rasterized and sent to the OCR. A scan, at the
+  resolution it was scanned with if it is lower than pdf_dpi and, if it is a JPEG, decoded as a JPEG file
+  (pdf_scan_native).
 - hybrid: text + images (photos, stamps, signatures, logos) -> the OCR only reads the crop of each
   image, with the native text covered. Those that leave no ink (a scanned PDF with a text layer) do
   not go through the OCR; the same image repeated on several pages (the letterhead logo), only once.
@@ -16,6 +18,7 @@ order (rows, text columns) is the same as the OCR's: utils.geometry.reading_rows
 
 from __future__ import annotations
 
+import io
 import math
 from typing import TYPE_CHECKING
 
@@ -32,6 +35,8 @@ if TYPE_CHECKING:
     from ..config import OCRConfig
 
 MAX_RENDER_SIDE = 6000  # huge pages (drawings, A0): the DPI is lowered so memory does not run out
+SCAN_COVER = 0.5  # share of the page an image has to cover to be the scan of the page (not a photo or a logo)
+SCAN_EDGE_PT = 1.0  # an image this close to every edge of the page covers it whole
 MIN_IMAGE_PT = 16  # images with a shorter side (bullets, icons; 72 pt = 1 inch): no OCR
 MIN_IMAGE_AREA_PT = 1200  # nor those with a smaller area (about 1.5 cm2)
 GARBAGE_RATIO = 0.3  # share of garbage characters above which the native text is not valid
@@ -165,6 +170,56 @@ def _image_rects(page, pymupdf) -> list[tuple[object, int]]:
     return rects
 
 
+def scan_dpi(page, pymupdf) -> float | None:
+    """Resolution (dots per inch) of the scan of a page, None if the page is not a scan: that of the image that
+    covers it or, in a scan in layers (a JPEG background at 100 dpi and the text in a PNG at 200), that of the
+    finest one. Images covering less than SCAN_COVER of the page (a photo, a logo) do not count."""
+    page_area = page.rect.width * page.rect.height
+    found = None
+    for info in page.get_image_info():
+        rect = (pymupdf.Rect(info["bbox"]) * page.rotation_matrix) & page.rect
+        if rect.is_empty or rect.width * rect.height < SCAN_COVER * page_area:
+            continue
+        dpi = 72 * max(info["width"], info["height"]) / max(rect.width, rect.height)
+        found = dpi if found is None else max(found, dpi)
+    return found
+
+
+def _jpeg_scan(page, pymupdf) -> np.ndarray | None:
+    """The page decoded as a JPEG file is (with PIL, like the image loader) when it is a single JPEG covering it,
+    upright and without a mask; None: it is rendered. MuPDF decodes a JPEG about one grey level away and the
+    handwriting is read differently (in 100 delivery notes scanned at 200 dpi, the place of origin right in 59
+    rendered, in 65 decoded as a file). The EXIF orientation of the JPEG does not count: a PDF viewer ignores it."""
+    images = page.get_images(full=True)
+    placed = page.get_image_info(xrefs=True)
+    if len(images) != 1 or len(placed) != 1 or images[0][1]:  # one image, without a soft mask
+        return None
+    a, b, c, d, _, _ = placed[0]["transform"]
+    rect = pymupdf.Rect(placed[0]["bbox"]) * page.rotation_matrix
+    if abs(b) + abs(c) > 1e-6 or a <= 0 or d <= 0:
+        return None  # turned or mirrored on the page
+    if max(abs(p - q) for p, q in zip(rect, page.rect, strict=True)) > SCAN_EDGE_PT:
+        return None  # margins or cut: its pixels are not those of the page
+    doc, xref = page.parent, images[0][0]
+    info = doc.extract_image(xref)
+    # another format is decoded without losses, the same by MuPDF; CMYK and /Decode, as MuPDF draws them
+    if (
+        info.get("ext") != "jpeg"
+        or info.get("colorspace") not in (1, 3)
+        or doc.xref_get_key(xref, "Decode")[1] != "null"
+    ):
+        return None
+    from PIL import Image
+
+    try:
+        image = np.asarray(Image.open(io.BytesIO(info["image"])).convert("RGB"))
+    except Exception:  # noqa: BLE001 - PIL does not read it: MuPDF does
+        return None
+    if image.shape[:2] != (info["height"], info["width"]):
+        return None
+    return np.ascontiguousarray(np.rot90(image, -(page.rotation // 90)))  # the page turns clockwise
+
+
 def _regions(page, matrix, blocks: list[TextBlock], pad: int, pymupdf) -> list[ImageRegion]:
     """Crop of each image at the page's scale, with the native text on top of it covered. Without ink
     after covering it (a scan with a text layer) there is nothing to read."""
@@ -270,9 +325,19 @@ def _page(page, number: int, config: OCRConfig, src: Source, min_chars: int, pym
     size = (irect.width, irect.height)
     blocks = _native_blocks(page, scale, pymupdf)
     if useful_chars(blocks) < min_chars:
-        if not src.budget or src.budget.take():
-            return RawPage(number, image=_pixels(page.get_pixmap(matrix=matrix, alpha=False)), size=size)
-        return RawPage(number, size=size)  # no OCR budget left (max_ocr_pages): empty page
+        # a scan below pdf_dpi is read as it was scanned: enlarged, the detector stops seeing handwriting
+        native = scan_dpi(page, pymupdf) if config.pdf_scan_native else None
+        as_scanned = native is not None and 36 <= native <= dpi
+        if as_scanned:
+            matrix = pymupdf.Matrix(native / 72, native / 72)
+            irect = (page.rect * matrix).irect
+            size = (irect.width, irect.height)
+        if src.budget and not src.budget.take():
+            return RawPage(number, size=size)  # no OCR budget left (max_ocr_pages): empty page
+        image = _jpeg_scan(page, pymupdf) if as_scanned else None
+        if image is None:
+            image = _pixels(page.get_pixmap(matrix=matrix, alpha=False))
+        return RawPage(number, image=image, size=(image.shape[1], image.shape[0]))
     rows = reading_rows(blocks)
     regions = []
     if config.ocr_embedded_images and src.budget and src.budget.expired():
