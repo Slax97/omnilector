@@ -359,3 +359,26 @@ def test_page_image_and_the_shortcuts(use_engines, tmp_path):
     doc = omnilector.read(data, **options)
     assert omnilector.read_region(data, (0.0, 0.0, 1.0, 1.0), doc.pages[0], **options).text == "17"
     assert len(omnilector.ocr._SHARED) == 1  # the same OCR for the three
+
+
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded")
+def test_a_forked_process_makes_its_own_shared_ocr(use_engines):
+    """The workers of a prefork server do not use the OCR their parent made before forking: its engines keep
+    the threads of another process."""
+    import omnilector.ocr as ocr_mod
+
+    use_engines(make_engine("rapidocr"))
+    parent = ocr_mod._shared({"strategy": "fast"})
+    assert ocr_mod._shared({"strategy": "fast"}) is parent
+    if not hasattr(os, "fork"):
+        pytest.skip("no fork on this system")
+    read, write = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # the child answers through the pipe and leaves without running anything of pytest
+        try:
+            os.write(write, b"own" if ocr_mod._shared({"strategy": "fast"}) is not parent else b"inherited")
+        finally:
+            os._exit(0)
+    os.waitpid(pid, 0)
+    assert os.read(read, 16) == b"own"
+    assert ocr_mod._shared({"strategy": "fast"}) is parent  # the parent keeps its own

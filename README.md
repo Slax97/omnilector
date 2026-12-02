@@ -222,6 +222,7 @@ Tesseract without the data of the language: its Latin is read in English, with a
 ## Using it as a library
 
 - One `OCR` instance per process (or worker), reused: the models are loaded once. `ocr.load_models()` at startup, so the first request does not wait.
+- The shortcuts (`omnilector.read`, `read_many`, `read_region`, `page_image`) keep one per configuration and process. A worker of a prefork server (gunicorn, uWSGI, Odoo) forked after its parent used them makes its own: the engines of the parent keep threads of another process.
 - Errors: all inherit from `omnilector.OmnilectorError` (`DependencyMissingError` says which extra to install). A page that fails does not bring the document down: it goes to `doc.warnings`. With `read_many`, a file that fails does not bring the batch down: it goes to its `doc.error`.
 - Logs: logger `omnilector`, with no handlers of its own: your application's logging configuration decides.
 - Types: the package ships `py.typed`; your editor and mypy see those of `Document`, `Page`, `Line`...

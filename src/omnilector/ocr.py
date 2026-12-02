@@ -434,6 +434,19 @@ _SHARED_LOCK = threading.Lock()
 _SHARED_MAX = 4
 
 
+def _forget_shared() -> None:
+    """In a forked process (the workers of a prefork server): it makes its own OCRs instead of using the copies
+    of its parent's, whose engines keep the threads of a process that is not this one. The lock too: it may
+    have been taken in the parent when it forked."""
+    global _SHARED_LOCK
+    _SHARED.clear()
+    _SHARED_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):  # not on Windows, where there is no fork
+    os.register_at_fork(after_in_child=_forget_shared)
+
+
 def _shared(options: dict[str, object]) -> OCR:
     """The OCR (and its models) the shortcuts reuse for that configuration ("es" and ["es"] are the same)."""
     key = astuple(OCRConfig(**options))  # type: ignore[arg-type]
