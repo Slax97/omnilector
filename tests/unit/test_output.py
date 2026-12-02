@@ -151,3 +151,45 @@ def test_settings_from_environment(monkeypatch, tmp_path):
     assert cfg.model_cache_dir == str(tmp_path / "models") and (tmp_path / "models").is_dir()
     assert cfg.threads == 2
     assert OCRConfig(model_cache_dir=str(tmp_path / "other"), threads=1).threads == 1  # explicit settings win
+
+
+def _side_by_side(left: list[str], right: list[str], gap: int = 140) -> list:
+    """Two papers side by side, as the OCR reads them: what is at the same height, in the same row."""
+    blocks = []
+    for row in range(max(len(left), len(right))):
+        y = 100 + 40 * row
+        if row < len(left):
+            blocks.append(tb(left[row], (200, y, 380, y + 25), 0.9))
+        if row < len(right):
+            blocks.append(tb(right[row], (380 + gap, y, 560 + gap, y + 25), 0.9))
+    return blocks
+
+
+TICKET = [
+    "aparcamurcia",
+    "CIF. A-30039549",
+    "FACTURA SIMPLIFICADA",
+    "FECHA: 05/10/2026",
+    "NUMERO FACTURA",
+    "26003006960",
+    "MATRICULA: 5254NPC",
+    "TOTAL 0,90 EUR",
+]
+SLIP = ["Redsys", "Ejemplar para el Cliente", "APARCAMIENTO ABENARABI", "COMERCIO:*****7170", "VENTA", "0.90 EUR"]
+
+
+def test_papers_side_by_side_are_read_one_after_another():
+    """The ticket and the slip of the card scanned together: each paper whole, left to right, and the number of
+    the invoice under its label (row by row it was "NUMERO FACTURA APARCAMIENTO ABENARABI")."""
+    assert make_page(reading_rows(_side_by_side(TICKET, SLIP)), (900, 500)).text.splitlines() == TICKET + SLIP
+
+
+def test_amounts_and_a_logo_beside_are_not_a_paper():
+    """The amounts of a ticket, to the right of their labels, stay in their rows; so does a logo or a stain
+    beside the paper."""
+    labels = ["GASOLEO A ESTANDAR", "PRECIO POR LITRO", "BASE IMPONIBLE", "IVA 21 POR CIENTO", "TOTAL A PAGAR"]
+    amounts = ["56,33", "1,478", "68,82", "14,45", "83,27"]
+    lines = make_page(reading_rows(_side_by_side(labels, amounts)), (900, 400)).text.splitlines()
+    assert lines == [f"{a} {b}" for a, b in zip(labels, amounts, strict=True)]
+    lines = make_page(reading_rows(_side_by_side(TICKET, ["((", "Redsys"])), (900, 500)).text.splitlines()
+    assert lines[:2] == ["aparcamurcia ((", "CIF. A-30039549 Redsys"]

@@ -18,6 +18,13 @@ COLUMN_GAP = 1.0  # minimum gap between two text columns, in line heights
 COLUMN_CLEARANCE = 0.25  # what no line may invade on each side of the cut between columns
 COLUMN_ROWS = 3  # rows with text on both sides of the gap to accept the columns
 PROSE_CHARS = 20  # columns of running text; amounts, codes or short cells stay in rows
+# Papers side by side (a ticket and the slip of the card, scanned together): a strip no line crosses, top to
+# bottom, of at least PAPER_GAP line heights. A paper has PAPER_LINES lines or more, of PAPER_CHARS characters
+# or more halfway (the median): fewer apart are a logo or a stain, and shorter ones, the amounts of a ticket
+# to the right of their labels, which stay in their rows
+PAPER_GAP = 0.5
+PAPER_LINES = 5
+PAPER_CHARS = 8
 
 
 def box_area(b: Box) -> float:
@@ -112,15 +119,43 @@ def group_rows(blocks: list) -> list[list]:
 
 def reading_rows(blocks: list) -> list[list]:
     """Rows in reading order, the same for the OCR and for native text: top to bottom and left to right
-    ("TOTAL" and "48,22" in the same row; in Arabic, right to left), but column by column when the page
-    has columns of running text. Rotated text goes at the end, each line in its own row. Zones nobody could
-    read (no text) do not count: a large one pulled into its row everything it crosses."""
+    ("TOTAL" and "48,22" in the same row; in Arabic, right to left), but paper by paper when several were
+    scanned side by side, and column by column when the page has columns of running text. Rotated text goes
+    at the end, each line in its own row. Zones nobody could read (no text) do not count: a large one pulled
+    into its row everything it crosses."""
     blocks = [b for b in blocks if b.text.strip()]
     flat = [b for b in blocks if not slanted(b)]
     rotated = sorted((b for b in blocks if slanted(b)), key=lambda b: (b.box[0], b.box[1]))
     heights = [b.box[3] - b.box[1] for b in flat if b.box[3] > b.box[1]]
-    rows = _columns(group_rows(flat), median(heights)) if heights else group_rows(flat)
+    if not heights:
+        return group_rows(flat) + [[b] for b in rotated]
+    height = median(heights)
+    rows = [row for paper in _papers(flat, height) for row in _columns(group_rows(paper), height)]
     return rows + [[b] for b in rotated]
+
+
+def _is_paper(blocks: list) -> bool:
+    return len(blocks) >= PAPER_LINES and median(len(b.text.strip()) for b in blocks) >= PAPER_CHARS
+
+
+def _papers(blocks: list, height: float) -> list[list]:
+    """The blocks of each paper, when there are several side by side; one after another, left to right (in a
+    right-to-left script, right to left). Without this, a row joins what is at the same height on both papers
+    ("INVOICE NUMBER  PARKING ABENARABI") and the number, in the next row, is no longer under its label."""
+    groups: list[list] = []
+    reach = -math.inf
+    for b in sorted(blocks, key=lambda b: b.box[0]):
+        if not groups or b.box[0] - reach >= PAPER_GAP * height:
+            groups.append([])
+        groups[-1].append(b)
+        reach = max(reach, b.box[2])
+    papers: list[list] = []
+    for group in groups:
+        if papers and not (_is_paper(group) and _is_paper(papers[-1])):
+            papers[-1] += group
+        else:
+            papers.append(group)
+    return papers[::-1] if len(papers) > 1 and right_to_left(_text(blocks)) else papers
 
 
 def reading_order(blocks: list) -> list:
