@@ -185,6 +185,81 @@ def test_rapidocr_recognizers_get_the_spaced_decoding_once():
     assert _with_spaces(Recognizer(other)).postprocess_op is other
 
 
+def test_rapidocr_recognizer_gives_the_spaced_decoding_the_whole_output():
+    """RapidOCR 3.10.0 decodes the whole output of the session; 3.10.1 asks the session for `infer_argmax`,
+    only (best, probability) per column, and every reading failed. With both, the spaces are kept."""
+    from omnilector.engines.rapidocr import _FullOutput, _SpacedDecoder, _with_spaces
+
+    columns = [(None, 0.0)] * 13
+    for letter, t in zip("abc123", [0, 2, 4, 8, 10, 12]):
+        columns[t] = (letter, 0.0)
+    columns[5:8] = [(None, 0.1)] * 3  # the space seen, the blank winning
+    preds, ctc = _ctc(columns, "abc123")
+
+    class Session:  # the ONNX session of RapidOCR: the whole output and, since 3.10.1, infer_argmax
+        def __call__(self, batch):
+            return preds
+
+        def infer_argmax(self, batch):
+            out = self(batch)
+            return out.argmax(axis=-1), out.max(axis=-1)
+
+        def have_key(self):
+            return False
+
+    class Recognizer:  # TextRecognizer: session(batch) until 3.10.0, session.infer_argmax(batch) since 3.10.1
+        def __init__(self, argmax):
+            self.session, self.postprocess_op, self.argmax = Session(), ctc, argmax
+
+        def __call__(self, batch):
+            out = self.session.infer_argmax(batch) if self.argmax else self.session(batch)
+            return self.postprocess_op(out)[0][0][0]
+
+    for argmax in (False, True):
+        rec = _with_spaces(_with_spaces(Recognizer(argmax)))
+        assert isinstance(rec.session, _FullOutput) and isinstance(rec.session.session, Session)  # wrapped once
+        assert rec(None) == "abc 123"
+        assert rec.session.have_key() is False  # the rest of the session, as it is
+
+    class Theirs:  # if a pair arrives anyway, RapidOCR decodes it (without the spaces): no failure
+        character: ClassVar[list[str]] = list(ctc.character)
+
+        def __call__(self, preds, return_word_box=False, **kwargs):
+            return "rapidocr", preds
+
+    pair = (preds.argmax(axis=2), preds.max(axis=2))
+    assert _SpacedDecoder(Theirs())(pair) == ("rapidocr", pair)
+
+
+def test_warm_up_image_draws_its_text_at_48_px():
+    """The first load of RapidOCR reads this image. ImageFont.load_default(size=...) exists since Pillow 10.1
+    (hence pillow>=10.1): with 10.0 it fails, and with it the whole OCR."""
+    from omnilector.engines.rapidocr import _warm_up_image
+
+    image = _warm_up_image()
+    assert image.shape == (120, 480, 3)
+    rows = np.flatnonzero((image < 128).any(axis=(1, 2)))
+    assert rows.size and rows[-1] - rows[0] >= 30  # 48 px type, not the 11 px bitmap font
+
+
+def test_real_rapidocr_reads_a_line():
+    """Smoke test with the real engine, here and not only in tests/integration (not run on every change): a
+    RapidOCR version that breaks the reading (3.10.1, every reading failed) shows up here. The models that
+    come with the package or are already cached; skipped without them (offline)."""
+    pytest.importorskip("rapidocr")
+    import cv2
+
+    from omnilector.engines.rapidocr import _warm_up_image
+
+    engine = RapidOCREngine(OCRConfig(threads=1))
+    try:
+        engine.load()
+    except ModelNotAvailableError as e:
+        pytest.skip(str(e))
+    blocks = engine.read(cv2.cvtColor(_warm_up_image(), cv2.COLOR_BGR2RGB))
+    assert "OCR 2026" in " ".join(b.text for b in blocks)
+
+
 def _latin_reader(monkeypatch, engine, text, score):
     calls = []
 
