@@ -30,7 +30,7 @@ classifiers = [
 # OpenCV without a GUI (headless): it needs no libGL on servers and it is the one RapidOCR asks for
 dependencies = [
     "numpy>=1.24,<3",
-    "pillow>=10.0,<14",
+    "pillow>=10.1,<14",  # ImageFont.load_default(size=...), in the image that loads RapidOCR
     "opencv-python-headless>=4.8,<6",
     "rapidocr>=3.0,<4",
     "python-bidi>=0.4,<1",  # RapidOCR needs it to read Arabic, Persian and Urdu (right-to-left order)
