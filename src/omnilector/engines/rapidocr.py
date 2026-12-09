@@ -73,7 +73,9 @@ class _SpacedDecoder:
         return getattr(self.decoder, name)
 
     def __call__(self, preds: np.ndarray, return_word_box: bool = False, **kwargs: object) -> tuple[list, list]:
-        if return_word_box or not self.spaces:
+        # (best, probability) per column instead of the whole output (RapidOCR >= 3.10.1, if its session is not
+        # _FullOutput): without the probability of the space there is nothing to put back, so RapidOCR decodes it
+        if return_word_box or not self.spaces or isinstance(preds, tuple):
             return self.decoder(preds, return_word_box, **kwargs)  # type: ignore[operator]
         best, prob = preds.argmax(axis=2), preds.max(axis=2)
         return [self._line(preds[i], best[i], prob[i]) for i in range(len(best))], []
@@ -106,11 +108,36 @@ class _SpacedDecoder:
         return "".join(out), confidence
 
 
+class _FullOutput:
+    """The session of a RapidOCR recognizer giving the whole output to the decoding, as until RapidOCR 3.10.0.
+    Since 3.10.1 the recognizer asks the session for `infer_argmax`: only the best character of each column and
+    its probability. _SpacedDecoder needs the probability of the space in the columns where the blank won, and
+    with that pair every reading failed ("'tuple' object has no attribute 'argmax'")."""
+
+    def __init__(self, session: object) -> None:
+        self.session = session
+
+    def __getattr__(self, name: str) -> object:
+        if name == "session":  # without a session (a half-made copy): no infinite recursion
+            raise AttributeError(name)
+        return getattr(self.session, name)
+
+    def __call__(self, *args: object, **kwargs: object) -> object:
+        return self.session(*args, **kwargs)  # type: ignore[operator]
+
+    def infer_argmax(self, batch: np.ndarray) -> object:
+        return self.session(batch)  # type: ignore[operator]
+
+
 def _with_spaces(recognizer: object) -> object:
-    """The RapidOCR recognizer with the decoding that keeps spaces (if it is the usual CTC one)."""
+    """The RapidOCR recognizer with the decoding that keeps spaces (if it is the usual CTC one) and, for it,
+    the whole output of its session."""
     decoder = getattr(recognizer, "postprocess_op", None)
     if isinstance(getattr(decoder, "character", None), list) and not isinstance(decoder, _SpacedDecoder):
         recognizer.postprocess_op = _SpacedDecoder(decoder)  # type: ignore[attr-defined]
+        session = getattr(recognizer, "session", None)
+        if session is not None and not isinstance(session, _FullOutput):
+            recognizer.session = _FullOutput(session)  # type: ignore[attr-defined]
     return recognizer
 
 
